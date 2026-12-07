@@ -14,10 +14,21 @@ about your results.
 
 ## Repositories
 
-| Repo | Stack | What it is |
-| --- | --- | --- |
-| [`front`](https://github.com/ai-interview-suite/front) | Next.js 16, React 19, Tailwind CSS 4 | **InterviewPrep** — the web front end: the interview flow, the results report and the coach chat |
-| [`api`](https://github.com/ai-interview-suite/api) | FastAPI, Python 3.12, PostgreSQL, Redis | **AI Interview Service** — auth, interviews, attempts, scoring, and the LangGraph planner and coach |
+| Repo | What it is |
+| --- | --- |
+| [`front`](https://github.com/ai-interview-suite/front) | **InterviewPrep** — the web front end: the interview flow, the results report and the coach chat |
+| [`api`](https://github.com/ai-interview-suite/api) | **AI Interview Service** — auth, interviews, attempts, scoring, and the LangGraph planner and coach |
+
+## Tech stack
+
+| Layer | What's used |
+| --- | --- |
+| Front end | Next.js 16 (App Router), React 19, TypeScript 5, Tailwind CSS 4, Sonner |
+| API | FastAPI, Python 3.12, Pydantic v2, SQLAlchemy 2 (async) with asyncpg, Alembic, Uvicorn |
+| AI | LangGraph 1.x and LangChain (`langchain-openai`), with OpenRouter as the model gateway |
+| Data | PostgreSQL (Neon), Redis (Upstash) |
+| Auth | httpOnly JWT cookies, bcrypt, Google OAuth via Authlib |
+| Also | pypdf for resume parsing, pytest and pytest-asyncio for the test suite |
 
 ## How it works
 
