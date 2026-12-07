@@ -1,8 +1,8 @@
 # AI Interview Suite
 
 AI-powered mock technical interviews. Upload a resume and a job description, answer five
-generated questions, and get a scored report with per-question feedback and a hiring
-recommendation.
+generated questions, get a scored report, retake the interview, and chat with an AI coach
+about your results.
 
 ## Live
 
@@ -12,27 +12,25 @@ recommendation.
 | API | https://ai-interview-suite-api.onrender.com |
 | API docs | https://ai-interview-suite-api.onrender.com/docs |
 
-> The API runs on Render's free plan, so it sleeps when idle — the first request after a
-> quiet period can take up to a minute.
-
 ## Repositories
 
 | Repo | Stack | What it is |
 | --- | --- | --- |
-| [`front`](https://github.com/ai-interview-suite/front) | Next.js 16, React 19, Tailwind CSS 4 | **InterviewPrep** — the web front end: sign-up, resume upload, the question flow and the results report |
-| [`api`](https://github.com/ai-interview-suite/api) | FastAPI, Python 3.12, PostgreSQL | **AI Interview Service** — auth, interview storage, question generation and answer evaluation |
+| [`front`](https://github.com/ai-interview-suite/front) | Next.js 16, React 19, Tailwind CSS 4 | **InterviewPrep** — the web front end: the interview flow, the results report and the coach chat |
+| [`api`](https://github.com/ai-interview-suite/api) | FastAPI, Python 3.12, PostgreSQL, Redis | **AI Interview Service** — auth, interviews, attempts, scoring, and the LangGraph planner and coach |
 
 ## How it works
 
-1. **Start** — the resume PDF is parsed to text and sent with the job description to the
-   model, which returns exactly five questions, each tagged with a category (technical,
-   behavioral, experience, problem solving, system design), a difficulty and its expected
-   topics.
-2. **Answer** — answers are submitted one at a time against the interview id.
-3. **Submit** — once every question is answered, each answer is scored and the results are
-   aggregated into an overall score and a recommendation.
+1. **Start** — the resume PDF and the job description go through the question planner graph,
+   which returns five questions.
+2. **Answer** — answers are submitted one at a time.
+3. **Submit** — each answer is scored and the results are combined into an overall score and
+   a recommendation.
+4. **Retake** — a new attempt with the same or new questions; earlier attempts are kept.
+5. **Coach** — a chat agent that reads the signed-in user's interviews and reports and talks
+   through them.
 
-Each answer is rated 0–10 on four axes, combined into a 0–100 score:
+Each answer is rated 0–10 on four axes:
 
 | Axis | Weight |
 | --- | --- |
@@ -41,30 +39,67 @@ Each answer is rated 0–10 on four axes, combined into a 0–100 score:
 | Completeness | 20% |
 | Communication | 15% |
 
-The overall score is the mean of the per-answer scores, which maps to a recommendation of
-`excellent`, `good`, `borderline` or `needs_improvement`.
+## AI workflow and agent
+
+Both live in the `api` repo under `app/agents/`, built with LangGraph on top of LangChain and
+calling models through OpenRouter.
+
+**Question planner** — a fixed workflow, one structured-output LLM call per node, with the
+two analysis steps running in parallel:
+
+```
+          ┌─> analyze_resume ─┐
+START ────┤                   ├─> plan_interview ─> write_questions ─> END
+          └─> analyze_job ────┘
+```
+
+`analyze_resume` summarises the candidate and their skills, `analyze_job` splits the posting
+into must-have and nice-to-have skills, `plan_interview` matches the two and picks five
+topics with a difficulty each, and `write_questions` writes one question per topic.
+
+**Coach** — a tool-calling agent: the LLM decides which tools to call, reads the results and
+loops until it can answer.
+
+```
+START ─> agent ──(tool calls)──> tools ──> back to agent
+           │
+           └──(final answer)──> END
+```
+
+| Tool | Returns |
+| --- | --- |
+| `list_my_interviews` | The user's interviews with latest and best score |
+| `get_interview_report` | One attempt's full report with per-question feedback |
+| `compare_attempts` | Each attempt's score and recommendation, and the change |
+
+Tools take the user id from the session, never from the LLM, so the coach can only read the
+signed-in user's data. A LangGraph checkpointer keeps each conversation by `thread_id`, and
+the LLM sees the last 20 messages. `AI_MODEL` therefore has to be a model that supports tool
+calling.
 
 ## Architecture
 
 ```
-front (Vercel)  ──HTTPS──>  api (Render)  ──>  PostgreSQL (Neon, ap-southeast-1)
-                                          └──>  OpenRouter (question generation + evaluation)
+front (Vercel)  ──/api/* proxy──>  api (Render)  ──>  PostgreSQL (Neon)
+                                        ├──>  Redis (Upstash)   sessions
+                                        └──>  OpenRouter        LangChain + LangGraph
 ```
 
-Users register with email and password; the API issues a JWT, and interviews are stored in
-PostgreSQL scoped to the user who created them.
+Auth uses httpOnly cookies — a short-lived JWT access token and a rotating refresh token —
+with Google sign-in alongside email and password. The front end proxies `/api/*` to the API
+so those cookies stay first-party and never reach JavaScript.
 
 ## Running it locally
 
 Start with the API — the front end needs it running.
 
 ```bash
-# 1. API — requires Python 3.12 and a running PostgreSQL server
+# 1. API — requires Python 3.12, PostgreSQL and Redis
 git clone https://github.com/ai-interview-suite/api
 cd api
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env     # fill in DATABASE_URL, OPENROUTER_API_KEY, JWT_SECRET_KEY, ...
+cp .env.example .env     # DATABASE_URL, REDIS_URL, OPENROUTER_API_KEY, JWT_SECRET_KEY, ...
 alembic upgrade head
 uvicorn app.main:app --reload
 
@@ -76,20 +111,18 @@ echo "NEXT_PUBLIC_API_BASE_URL=http://localhost:8000" > .env.local
 npm run dev
 ```
 
-Open http://localhost:3000 — use `localhost`, not `127.0.0.1`, since that is the origin
-listed in the API's `CORS_ORIGINS`.
-
-Each repo's README has the full detail: every environment variable, the Neon and Render
-setup, the endpoint reference and the test database.
+Open http://localhost:3000 — use `localhost`, not `127.0.0.1`, or the `Secure` session
+cookies are dropped. The api repo ships `check_openrouter.py`, `check_redis.py` and
+`check_neon.py` as quick connectivity checks.
 
 ## Deployment
 
-| Part | Host | Notes |
-| --- | --- | --- |
-| Front end | Vercel | From the `front` repo; `NEXT_PUBLIC_API_BASE_URL` is baked in at build time |
-| API | Render web service | From the `api` repo; auto-deploys on every commit to `main` |
-| Database | Neon serverless PostgreSQL | AWS ap-southeast-1 (Singapore) |
+| Part | Host |
+| --- | --- |
+| Front end | Vercel |
+| API | Render |
+| Database | Neon serverless PostgreSQL |
+| Sessions | Upstash Redis |
 
-Two things that bite: Alembic migrations are **not** run by Render, so apply them to Neon
-from your machine before merging a revision; and every front-end origin — production,
-preview or custom domain — has to be added to the API's `CORS_ORIGINS`.
+Each repo's README has the full detail: every environment variable, the endpoint list and the
+project layout.
